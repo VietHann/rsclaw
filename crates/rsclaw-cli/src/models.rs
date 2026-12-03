@@ -56,6 +56,16 @@ pub enum FallbacksCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ModelsAuthCommand {
+    /// Continue with ChatGPT using the official browser sign-in.
+    ChatgptLogin,
+    /// Show the connected ChatGPT account and plan permission.
+    ChatgptStatus,
+    /// Fetch the signed-in account's available model catalog.
+    ChatgptModels,
+    /// Select a model from the signed-in account as the default.
+    ChatgptUse { model: String },
+    /// Sign out and revoke the renewable session.
+    ChatgptLogout,
     Add,
     SetupToken,
     PasteToken,

@@ -21,6 +21,23 @@ pub fn build_providers(config: &RuntimeConfig) -> ProviderRegistry {
 
     if let Some(models_cfg) = &config.model.models {
         for (name, provider_cfg) in &models_cfg.providers {
+            // ChatGPT plan usage is a distinct OAuth provider, not an API-key
+            // alias. Never send these credentials to a configured custom URL.
+            if name == "chatgpt-plan" {
+                if provider_cfg.enabled == Some(false) {
+                    registry.disable(name.clone(), "disabled by configuration".to_owned());
+                } else if provider_cfg.api_key.is_some()
+                    || provider_cfg.base_url.as_deref().is_some_and(|url| url.trim_end_matches('/') != crate::openai::OPENAI_API_BASE)
+                {
+                    registry.disable(name.clone(), "ChatGPT plan provider does not accept an API key or custom URL".to_owned());
+                } else {
+                    match OpenAiProvider::chatgpt_plan() {
+                        Ok(provider) => registry.register(name.clone(), Arc::new(provider)),
+                        Err(_) => registry.disable(name.clone(), "ChatGPT plan provider initialization failed".to_owned()),
+                    }
+                }
+                continue;
+            }
             // `load_json5` runs `expand_env_vars` at parse time, so a
             // value like `"${RSCLAW_API_KEY}"` becomes the env var's
             // actual contents — UNLESS the variable isn't set, in
