@@ -745,10 +745,22 @@ impl OpenAiProvider {
 
     /// Stream using the OpenAI Responses API format.
     async fn stream_responses(&self, req: &LlmRequest) -> Result<LlmStream> {
-        // Upload data: URI images to Files API before building the request body
-        let file_id_map = self.upload_images_for_messages(&req.messages).await;
+        let chatgpt_plan = self.provider_name.as_deref() == Some("chatgpt-plan");
+        // Plan-authorized inference does not permit the Files upload API.
+        let file_id_map = if chatgpt_plan {
+            HashMap::new()
+        } else {
+            self.upload_images_for_messages(&req.messages).await
+        };
 
         let mut body = build_responses_body(req, &file_id_map)?;
+        if chatgpt_plan {
+            anyhow::ensure!(
+                self.base_url.trim_end_matches('/') == OPENAI_API_BASE,
+                "ChatGPT plan usage requires the official OpenAI Responses endpoint"
+            );
+            normalize_chatgpt_plan_body(&mut body)?;
+        }
         body["model"] = json!(wire_model_id(&req.model, self.provider_name.as_deref()));
         let body_str = serde_json::to_string(&body).unwrap_or_default();
         tracing::debug!(
@@ -1748,6 +1760,78 @@ fn chat_usage(u: &serde_json::Map<String, Value>) -> TokenUsage {
 // ---------------------------------------------------------------------------
 // Responses API: request body builder
 // ---------------------------------------------------------------------------
+
+/// Restrict plan-authorized requests to the documented SIWC preview contract.
+/// Standard API-key providers retain the existing request format.
+fn normalize_chatgpt_plan_body(body: &mut Value) -> Result<()> {
+    let obj = body.as_object_mut().context("Responses body must be an object")?;
+    obj.insert("store".into(), json!(false));
+    obj.insert("stream".into(), json!(true));
+    for key in [
+        "background", "conversation", "max_output_tokens", "max_tool_calls",
+        "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention",
+        "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation",
+        "user", "previous_response_id",
+    ] {
+        obj.remove(key);
+    }
+    let tools = obj.remove("tools");
+    let input = obj.get_mut("input")
+        .and_then(Value::as_array_mut)
+        .context("ChatGPT plan usage requires an input array")?;
+    if let Some(tools) = tools {
+        let definitions = tools.as_array().context("Invalid function tools")?;
+        anyhow::ensure!(
+            definitions.iter().all(|t| t["type"] == "function"),
+            "Unsupported hosted tool in ChatGPT plan request"
+        );
+        if !definitions.is_empty() {
+            input.insert(0, json!({
+                "type": "additional_tools", "role": "developer", "tools": definitions
+            }));
+        }
+    }
+    for item in input.iter() {
+        for part in item.get("content").and_then(Value::as_array).into_iter().flatten() {
+            let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
+            anyhow::ensure!(
+                !matches!(kind, "input_audio" | "input_video"),
+                "Audio/video input is unavailable with ChatGPT plan usage"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod chatgpt_plan_tests {
+    use super::*;
+
+    #[test]
+    fn removes_unsupported_fields_and_preserves_history() {
+        let original = json!({"role":"user","content":"hello"});
+        let mut body = json!({
+            "model":"example", "input":[original.clone()], "store":true, "stream":false,
+            "max_output_tokens":123, "temperature":0.5, "previous_response_id":"old",
+            "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]
+        });
+        normalize_chatgpt_plan_body(&mut body).unwrap();
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["input"][0]["type"], "additional_tools");
+        assert_eq!(body["input"][1], original);
+    }
+
+    #[test]
+    fn rejects_hosted_tools() {
+        let mut body = json!({"input":[], "tools":[{"type":"file_search"}]});
+        assert!(normalize_chatgpt_plan_body(&mut body).is_err());
+    }
+}
 
 fn build_responses_body(req: &LlmRequest, file_id_map: &HashMap<String, String>) -> Result<Value> {
     let mut input: Vec<Value> = req
