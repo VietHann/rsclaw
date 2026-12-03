@@ -233,6 +233,24 @@ impl OpenAiProvider {
         }
     }
 
+    /// Dedicated official ChatGPT plan provider; no API-key or custom host.
+    pub fn chatgpt_plan() -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .context("Failed to initialize ChatGPT plan HTTP client")?;
+        Ok(Self {
+            client,
+            api_key: None,
+            base_url: OPENAI_API_BASE.to_owned(),
+            is_ollama: false,
+            mode: OpenAiMode::Responses,
+            provider_name: Some("chatgpt-plan".to_owned()),
+        })
+    }
+
     /// Create an ollama-backed provider. Reasoning models will use
     /// native /api/chat with think=true for proper content output.
     pub fn ollama(base_url: impl Into<String>, api_key: Option<String>) -> Self {
@@ -776,7 +794,10 @@ impl OpenAiProvider {
             .post(&url)
             .header("content-type", "application/json");
 
-        if let Some(key) = &self.api_key {
+        if chatgpt_plan {
+            let token = super::chatgpt::access_token().await?;
+            builder = builder.bearer_auth(token);
+        } else if let Some(key) = &self.api_key {
             builder = builder.header("authorization", format!("Bearer {key}"));
         }
 
@@ -800,6 +821,11 @@ impl OpenAiProvider {
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
             anyhow::bail!("OpenAI Responses API error {status}: {body}");
+        }
+
+        if chatgpt_plan {
+            anyhow::ensure!(content_type.contains("text/event-stream"),
+                "ChatGPT plan request did not return a Responses event stream");
         }
 
         // Non-streaming JSON fallback

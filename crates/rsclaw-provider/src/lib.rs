@@ -5,6 +5,7 @@
 //! 429/auth retries with exponential back-off.
 
 pub mod anthropic;
+pub mod chatgpt;
 pub mod defaults;
 pub mod failover;
 pub mod gemini;

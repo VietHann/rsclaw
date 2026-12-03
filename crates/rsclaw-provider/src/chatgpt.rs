@@ -1,6 +1,6 @@
 //! Native Sign in with ChatGPT for eligible plan-authorized Responses requests.
-//! OAuth credentials are separate from model configuration and never exposed
-//! to the agent's tools. Only the official OpenAI endpoints are used.
+//! OAuth credentials are kept in a private local record rather than embedded
+//! in model settings. Only the official OpenAI endpoints are used.
 //! Initial implementation supports a single saved account per RsClaw profile.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};

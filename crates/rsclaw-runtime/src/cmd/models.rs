@@ -326,6 +326,31 @@ pub async fn cmd_models(sub: ModelsCommand) -> Result<()> {
             }
         },
         ModelsCommand::Auth(sub) => match sub {
+            ModelsAuthCommand::ChatgptLogin => rsclaw_provider::chatgpt::login().await?,
+            ModelsAuthCommand::ChatgptStatus => rsclaw_provider::chatgpt::status()?,
+            ModelsAuthCommand::ChatgptModels => {
+                for (slug, label) in rsclaw_provider::chatgpt::models().await? {
+                    println!("{slug}\t{label}");
+                }
+            }
+            ModelsAuthCommand::ChatgptUse { model } => {
+                let catalog = rsclaw_provider::chatgpt::models().await?;
+                let (_, label) = catalog.iter().find(|(slug, _)| slug == &model)
+                    .ok_or_else(|| anyhow::anyhow!("Model is not in the signed-in account's visible catalog"))?;
+                let (path, mut val) = load_config_json()?;
+                set_nested_value(&mut val, "models.providers.chatgpt-plan", serde_json::json!({
+                    "api": "openai-responses",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "enabled": true,
+                    "models": [{"id": model, "name": label}]
+                }))?;
+                set_nested_value(&mut val, "agents.defaults.model.primary",
+                    serde_json::Value::String(format!("chatgpt-plan/{model}")))?;
+                config::loader::write_file_atomic(&path, &serde_json::to_string_pretty(&val)?)?;
+                ok("ChatGPT plan provider selected; restart the gateway to apply");
+                println!("Existing fallback providers are unchanged. Review them to avoid unexpected API-key charges.");
+            }
+            ModelsAuthCommand::ChatgptLogout => rsclaw_provider::chatgpt::logout().await?,
             ModelsAuthCommand::Add => {
                 banner(&format!(
                     "rsclaw models auth v{}",
